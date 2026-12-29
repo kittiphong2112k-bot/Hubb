@@ -1,0 +1,70 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      # Create the signing key once and keep it, so SHA-1 never changes
+      - name: Keep a fixed debug keystore
+        run: |
+          if [ ! -f ci.keystore ]; then
+            keytool -genkeypair -keystore ci.keystore -storepass android \
+              -keypass android -alias androiddebugkey -keyalg RSA \
+              -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add -f ci.keystore
+            git commit -m "Add debug keystore"
+            git push
+          fi
+
+      - name: Unzip project
+        run: |
+          unzip -o '*.zip'
+          cp ci.keystore debug.keystore
+
+      - name: Show SHA-1 and SHA-256
+        run: |
+          echo '### Add these to Firebase' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          keytool -list -v -keystore debug.keystore -storepass android \
+            -alias androiddebugkey | grep -E 'SHA1|SHA256' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      # Optional: only runs if the APPCHECK_DEBUG_TOKEN secret is set
+      - name: Set App Check debug token
+        env:
+          TOKEN: ${{ secrets.APPCHECK_DEBUG_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            sed -i "s/intent?.getStringExtra(DEBUG_TOKEN_EXTRA)/\"$TOKEN\"/" \
+              app/src/main/java/com/example/firebase/AppCheckInit.kt
+          fi
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChessMind-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
